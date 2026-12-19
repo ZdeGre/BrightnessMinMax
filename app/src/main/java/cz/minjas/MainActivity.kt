@@ -23,7 +23,7 @@ import android.widget.TextView
 
 class MainActivity : Activity() {
 
-    /** Posuvník s popiskem a rozsahem lo..hi. */
+    /** Slider with a label and a range lo..hi. */
     private inner class Slider(
         val key: String,
         val lo: Int,
@@ -51,9 +51,9 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-        minS = Slider(KEY_MIN, 1, 255, 8) { "Jas ve tmě: $it / 255 (${it * 100 / 255} %)" }
-        darkS = Slider(KEY_DARK, 1, 50, 8) { "Tma pod: $it lx" }
-        autoS = Slider(KEY_AUTO, 2, 100, 15) { "Automatický jas nad: $it lx" }
+        minS = Slider(KEY_MIN, 1, 255, 8) { "Brightness in the dark: $it / 255 (${it * 100 / 255}%)" }
+        darkS = Slider(KEY_DARK, 1, 50, 8) { "Dark below: $it lx" }
+        autoS = Slider(KEY_AUTO, 2, 100, 15) { "Adaptive brightness above: $it lx" }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -65,12 +65,12 @@ class MainActivity : Activity() {
             textSize = 28f
         })
         root.addView(TextView(this).apply {
-            text = "Ve tmě pevný minimální jas, při více světla automatický jas systému."
+            text = "Fixed minimum brightness in the dark, system adaptive brightness when it is brighter."
             setPadding(0, dp(8), 0, dp(24))
         })
 
         sw = Switch(this).apply {
-            text = "Zapnout"
+            text = "Enable"
             textSize = 18f
         }
         root.addView(sw)
@@ -81,11 +81,11 @@ class MainActivity : Activity() {
             root.addView(row(s.bar))
         }
 
-        root.addView(choice("Rychlost přepnutí", KEY_SMOOTH, listOf("Rychlá", "Střední", "Pomalá")))
+        root.addView(choice("Switching speed", KEY_SMOOTH, listOf("Fast", "Medium", "Slow")))
 
         root.addView(TextView(this).apply {
-            text = "Pod hranicí tmy se nastaví pevný jas. Nad hranicí automatiky řídí jas systém. " +
-                "Mezi hranicemi zůstává dosavadní režim."
+            text = "Below the dark threshold a fixed brightness is set. Above the auto threshold the system controls brightness. " +
+                "Between the thresholds the current mode is kept."
             textSize = 12f
             setPadding(0, dp(24), 0, 0)
         })
@@ -102,7 +102,7 @@ class MainActivity : Activity() {
             override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
                 if (updating) return
                 updating = true
-                // Práh automatiky musí být nad prahem tmy.
+                // The auto threshold must stay above the dark threshold.
                 if (bar === darkS.bar && darkS.value >= autoS.value) autoS.value = darkS.value + 1
                 if (bar === autoS.bar && autoS.value <= darkS.value) darkS.value = autoS.value - 1
                 updating = false
@@ -125,7 +125,7 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Volba ze tří možností (0 = první, 1 = střední, 2 = třetí), výchozí je střední. */
+    /** Choice of three options (0 = first, 1 = middle, 2 = third); the default is the middle one. */
     private fun choice(title: String, key: String, labels: List<String>): LinearLayout {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -151,7 +151,7 @@ class MainActivity : Activity() {
         return box
     }
 
-    /** Posuvník s tlačítky − a + pro krok o 1. */
+    /** Slider with − and + buttons for single steps. */
     private fun row(bar: SeekBar): LinearLayout {
         val minus = Button(this).apply {
             text = "−"
@@ -174,7 +174,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        // Po otevření aplikace se služba obnoví, pokud byla zapnutá.
+        // When the app is opened, the service is restored if it was enabled.
         if (prefs.getBoolean(KEY_ENABLED, false)) {
             if (Settings.System.canWrite(this)) startBrightnessService() else setSwitch(false)
         }

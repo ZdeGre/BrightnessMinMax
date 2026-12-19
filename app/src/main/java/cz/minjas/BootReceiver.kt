@@ -5,7 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 
-/** Po restartu telefonu (nebo aktualizaci aplikace) znovu spustí službu, pokud byla zapnutá. */
+/** Restarts the service after a reboot (or app update) if it was enabled. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val prefs = context.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
