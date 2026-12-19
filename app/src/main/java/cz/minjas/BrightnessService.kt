@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import kotlin.math.exp
@@ -40,6 +41,7 @@ class BrightnessService : Service(), SensorEventListener {
     private lateinit var prefs: SharedPreferences
     private var lightSensor: Sensor? = null
     private var listening = false
+    private var lastRegisterMs = 0L
 
     private var rawLux = 0f
     private var smoothX = 0f      // průměrované světlo v logaritmické škále ln(1 + lx)
@@ -54,7 +56,14 @@ class BrightnessService : Service(), SensorEventListener {
     // Vyhlazování běží podle času (senzor hlásí jen změny, ne ustálený stav).
     private val smoothRunnable = object : Runnable {
         override fun run() {
-            if (haveLux) smoothStep(0.2f)
+            if (haveLux) {
+                smoothStep(0.2f)
+            } else if (listening &&
+                SystemClock.elapsedRealtime() - lastRegisterMs > RETRY_MS
+            ) {
+                // Senzor nepřišel s žádnou hodnotou: zaregistrovat znovu.
+                startListening(restart = true)
+            }
             handler.postDelayed(this, 200)
         }
     }
@@ -70,7 +79,7 @@ class BrightnessService : Service(), SensorEventListener {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_SCREEN_ON) {
                 haveLux = false   // vyhlazování se znovu inicializuje z první hodnoty senzoru
-                startListening()
+                startListening(restart = true)
             } else {
                 stopListening()
             }
@@ -103,7 +112,8 @@ class BrightnessService : Service(), SensorEventListener {
         startForegroundCompat()
         mode = Mode.UNKNOWN
         haveLux = false
-        if (Settings.System.canWrite(this)) startListening()
+        val pm = getSystemService(PowerManager::class.java)
+        if (Settings.System.canWrite(this) && pm.isInteractive) startListening(restart = true)
         return START_STICKY
     }
 
@@ -180,13 +190,18 @@ class BrightnessService : Service(), SensorEventListener {
 
     // ---------- senzor ----------
 
-    private fun startListening() {
-        if (listening) return
+    /** restart = true: znovu zaregistruje senzor, aby poslal aktuální hodnotu hned. */
+    private fun startListening(restart: Boolean = false) {
+        if (listening && !restart) return
         val sensor = lightSensor ?: return
+        if (listening) sensorManager.unregisterListener(this)
         sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL)
-        listening = true
-        handler.post(smoothRunnable)
-        handler.post(notifRunnable)
+        lastRegisterMs = SystemClock.elapsedRealtime()
+        if (!listening) {
+            listening = true
+            handler.post(smoothRunnable)
+            handler.post(notifRunnable)
+        }
     }
 
     private fun stopListening() {
@@ -282,5 +297,6 @@ class BrightnessService : Service(), SensorEventListener {
         private const val CHANNEL_ID = "minjas"
         private const val NOTIFICATION_ID = 1
         private const val MIN_DWELL_MS = 3000L
+        private const val RETRY_MS = 3000L
     }
 }
