@@ -3,6 +3,7 @@ package cz.minjas
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -37,6 +38,7 @@ class BrightnessService : Service(), SensorEventListener {
 
     private var lastLux = 0f      // hodnota světla, podle které se počítá jas
     private var smoothLux = 0f    // průměrované světlo ze senzoru
+    private var rawLux = 0f       // poslední surová hodnota senzoru
     private var lastEventMs = 0L
     private var haveLux = false
     private var current = -1f
@@ -62,6 +64,14 @@ class BrightnessService : Service(), SensorEventListener {
             applyBrightness(current.roundToInt())
 
             if (current.roundToInt() != targetValue) handler.postDelayed(this, 40)
+        }
+    }
+
+    // Pravidelně obnovuje notifikaci (světlo ze senzoru a aktuální jas).
+    private val notifRunnable = object : Runnable {
+        override fun run() {
+            updateNotification()
+            handler.postDelayed(this, 1500)
         }
     }
 
@@ -114,40 +124,78 @@ class BrightnessService : Service(), SensorEventListener {
     }
 
     private fun startForegroundCompat() {
-        val channelId = "minjas"
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
-            NotificationChannel(channelId, "BrightnessMinMax", NotificationManager.IMPORTANCE_MIN)
+            NotificationChannel(CHANNEL_ID, "BrightnessMinMax", NotificationManager.IMPORTANCE_MIN)
         )
-        val notification = Notification.Builder(this, channelId)
-            .setContentTitle("BrightnessMinMax běží")
-            .setContentText("Jas se řídí podle okolního světla")
-            .setSmallIcon(android.R.drawable.ic_menu_view)
-            .setOngoing(true)
-            .build()
+        val notification = buildNotification()
 
         if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
-            startForeground(1, notification)
+            startForeground(NOTIFICATION_ID, notification)
         }
     }
+
+    private fun buildNotification(): Notification {
+        val brightness = readSystemBrightness()
+        val pct = brightness * 100 / 255
+        val minV = prefs.getInt(MainActivity.KEY_MIN, 50)
+        val maxV = prefs.getInt(MainActivity.KEY_MAX, 255)
+
+        val short: String
+        val big: String
+        if (haveLux) {
+            short = "${fmtLux(rawLux)} lx · jas $brightness/255 ($pct %)"
+            val target = if (targetValue >= 0) targetValue.toString() else "–"
+            big = "Senzor: ${fmtLux(rawLux)} lx (průměr ${fmtLux(smoothLux)} lx)\n" +
+                "Jas: $brightness/255 ($pct %), cíl $target\n" +
+                "Rozsah: $minV–$maxV"
+        } else {
+            short = "Čekám na údaj ze senzoru světla…"
+            big = short
+        }
+
+        val openApp = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+        )
+        return Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle("BrightnessMinMax")
+            .setContentText(short)
+            .setStyle(Notification.BigTextStyle().bigText(big))
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setContentIntent(openApp)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .build()
+    }
+
+    private fun updateNotification() {
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
+    }
+
+    private fun fmtLux(v: Float): String =
+        if (v < 10f) String.format(java.util.Locale.getDefault(), "%.1f", v) else v.roundToInt().toString()
 
     private fun startListening() {
         if (listening) return
         val sensor = lightSensor ?: return
         sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL)
         listening = true
+        handler.post(notifRunnable)
     }
 
     private fun stopListening() {
         if (!listening) return
         sensorManager.unregisterListener(this)
         listening = false
+        handler.removeCallbacks(notifRunnable)
     }
 
     override fun onSensorChanged(event: SensorEvent) {
         val raw = event.values[0].coerceAtLeast(0f)
+        rawLux = raw
         val now = System.currentTimeMillis()
 
         if (!haveLux) {
@@ -230,6 +278,7 @@ class BrightnessService : Service(), SensorEventListener {
 
     override fun onDestroy() {
         handler.removeCallbacks(stepper)
+        handler.removeCallbacks(notifRunnable)
         prefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
         stopListening()
         unregisterReceiver(screenReceiver)
@@ -247,6 +296,8 @@ class BrightnessService : Service(), SensorEventListener {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        private const val CHANNEL_ID = "minjas"
+        private const val NOTIFICATION_ID = 1
         // Body křivky: světlo (lx) -> jas (1-255)
         private val CURVE_LUX = floatArrayOf(0f, 5f, 20f, 50f, 100f, 300f, 1000f, 3000f, 10000f)
         private val CURVE_Y = floatArrayOf(8f, 30f, 55f, 80f, 100f, 140f, 190f, 235f, 255f)
