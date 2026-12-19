@@ -23,17 +23,37 @@ import android.widget.TextView
 
 class MainActivity : Activity() {
 
+    /** Posuvník s popiskem a rozsahem lo..hi. */
+    private inner class Slider(
+        val key: String,
+        val lo: Int,
+        val hi: Int,
+        val def: Int,
+        val title: (Int) -> String
+    ) {
+        val text = TextView(this@MainActivity)
+        val bar = SeekBar(this@MainActivity).apply { max = hi - lo }
+        var value: Int
+            get() = bar.progress + lo
+            set(v) { bar.progress = v.coerceIn(lo, hi) - lo }
+
+        fun refresh() { text.text = title(value) }
+    }
+
     private lateinit var prefs: SharedPreferences
     private lateinit var sw: Switch
-    private lateinit var minBar: SeekBar
-    private lateinit var maxBar: SeekBar
-    private lateinit var minText: TextView
-    private lateinit var maxText: TextView
+    private lateinit var minS: Slider
+    private lateinit var darkS: Slider
+    private lateinit var autoS: Slider
     private var updating = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+        minS = Slider(KEY_MIN, 1, 255, 8) { "Jas ve tmě: $it / 255 (${it * 100 / 255} %)" }
+        darkS = Slider(KEY_DARK, 1, 50, 8) { "Tma pod: $it lx" }
+        autoS = Slider(KEY_AUTO, 2, 100, 15) { "Automatický jas nad: $it lx" }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -45,7 +65,7 @@ class MainActivity : Activity() {
             textSize = 28f
         })
         root.addView(TextView(this).apply {
-            text = "Automatický jas, který nejde pod nastavené minimum."
+            text = "Ve tmě pevný minimální jas, při více světla automatický jas systému."
             setPadding(0, dp(8), 0, dp(24))
         })
 
@@ -55,22 +75,17 @@ class MainActivity : Activity() {
         }
         root.addView(sw)
 
-        minText = TextView(this).apply { setPadding(0, dp(32), 0, 0) }
-        minBar = SeekBar(this).apply { max = MAX_VALUE - 1 }
-        maxText = TextView(this).apply { setPadding(0, dp(24), 0, 0) }
-        maxBar = SeekBar(this).apply { max = MAX_VALUE - 1 }
+        for ((i, s) in listOf(minS, darkS, autoS).withIndex()) {
+            s.text.setPadding(0, dp(if (i == 0) 32 else 24), 0, 0)
+            root.addView(s.text)
+            root.addView(row(s.bar))
+        }
 
-        root.addView(minText)
-        root.addView(row(minBar))
-        root.addView(maxText)
-        root.addView(row(maxBar))
-
-        root.addView(choice("Citlivost na změnu světla", KEY_SENS, listOf("Nízká", "Střední", "Vysoká")))
-        root.addView(choice("Plynulost přechodů", KEY_SMOOTH, listOf("Rychlá", "Střední", "Pomalá")))
+        root.addView(choice("Rychlost přepnutí", KEY_SMOOTH, listOf("Rychlá", "Střední", "Pomalá")))
 
         root.addView(TextView(this).apply {
-            text = "Hodnoty jsou na stupnici 1–255 (jemné ovládání tlačítky − a +).\n" +
-                "Klidnější displej: nízká citlivost a pomalá plynulost."
+            text = "Pod hranicí tmy se nastaví pevný jas. Nad hranicí automatiky řídí jas systém. " +
+                "Mezi hranicemi zůstává dosavadní režim."
             textSize = 12f
             setPadding(0, dp(24), 0, 0)
         })
@@ -78,8 +93,7 @@ class MainActivity : Activity() {
         setContentView(root)
 
         updating = true
-        minBar.progress = prefs.getInt(KEY_MIN, 50).coerceIn(1, MAX_VALUE) - 1
-        maxBar.progress = prefs.getInt(KEY_MAX, MAX_VALUE).coerceIn(1, MAX_VALUE) - 1
+        for (s in listOf(minS, darkS, autoS)) s.value = prefs.getInt(s.key, s.def)
         sw.isChecked = prefs.getBoolean(KEY_ENABLED, false)
         updating = false
         refreshLabels()
@@ -88,13 +102,14 @@ class MainActivity : Activity() {
             override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
                 if (updating) return
                 updating = true
-                // Maximum nesmí být pod minimem.
-                if (bar === minBar && minBar.progress > maxBar.progress) maxBar.progress = minBar.progress
-                if (bar === maxBar && maxBar.progress < minBar.progress) minBar.progress = maxBar.progress
+                // Práh automatiky musí být nad prahem tmy.
+                if (bar === darkS.bar && darkS.value >= autoS.value) autoS.value = darkS.value + 1
+                if (bar === autoS.bar && autoS.value <= darkS.value) darkS.value = autoS.value - 1
                 updating = false
                 prefs.edit()
-                    .putInt(KEY_MIN, minBar.progress + 1)
-                    .putInt(KEY_MAX, maxBar.progress + 1)
+                    .putInt(KEY_MIN, minS.value)
+                    .putInt(KEY_DARK, darkS.value)
+                    .putInt(KEY_AUTO, autoS.value)
                     .apply()
                 refreshLabels()
             }
@@ -102,8 +117,7 @@ class MainActivity : Activity() {
             override fun onStartTrackingTouch(bar: SeekBar) {}
             override fun onStopTrackingTouch(bar: SeekBar) {}
         }
-        minBar.setOnSeekBarChangeListener(listener)
-        maxBar.setOnSeekBarChangeListener(listener)
+        for (s in listOf(minS, darkS, autoS)) s.bar.setOnSeekBarChangeListener(listener)
 
         sw.setOnCheckedChangeListener { _, checked ->
             if (updating) return@setOnCheckedChangeListener
@@ -201,10 +215,9 @@ class MainActivity : Activity() {
     }
 
     private fun refreshLabels() {
-        val mn = minBar.progress + 1
-        val mx = maxBar.progress + 1
-        minText.text = "Minimální jas: $mn / 255 (${mn * 100 / 255} %)"
-        maxText.text = "Maximální jas: $mx / 255 (${mx * 100 / 255} %)"
+        minS.refresh()
+        darkS.refresh()
+        autoS.refresh()
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -212,10 +225,9 @@ class MainActivity : Activity() {
     companion object {
         const val PREFS = "minjas"
         const val KEY_MIN = "min_raw"
-        const val KEY_MAX = "max_raw"
-        const val KEY_ENABLED = "enabled"
-        const val KEY_SENS = "sens"
+        const val KEY_DARK = "dark_lx"
+        const val KEY_AUTO = "auto_lx"
         const val KEY_SMOOTH = "smooth"
-        const val MAX_VALUE = 255
+        const val KEY_ENABLED = "enabled"
     }
 }

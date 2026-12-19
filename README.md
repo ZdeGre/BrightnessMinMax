@@ -1,19 +1,14 @@
 # BrightnessMinMax
 
-Malá aplikace: automatický jas podle světelného senzoru, který nikdy nejde pod nastavené minimum.
+Hybridní řízení jasu podle světelného senzoru:
+- ve tmě (pod nastaveným prahem v luxech) pevný minimální jas,
+- nad druhým prahem automatický jas systému.
 
-## Sestavení APK přes GitHub (zdarma, bez instalace čehokoli)
-1. Na github.com si vytvořte nový repozitář (např. BrightnessMinMax).
-2. Nahrajte do něj celý obsah této složky (včetně skryté složky .github).
-3. Otevřete záložku Actions, počkejte na dokončení běhu "Build APK" (zhruba 3-5 minut).
-4. Klikněte na dokončený běh a dole v části Artifacts stáhněte BrightnessMinMax-apk.
-5. Rozbalte ZIP, přeneste app-debug.apk do telefonu a nainstalujte (povolte instalaci z neznámých zdrojů).
+## Sestavení APK přes GitHub
+1. Nahrajte obsah projektu do repozitáře (včetně .github/workflows/build.yml).
+2. V záložce Actions počkejte na dokončení "Build APK" a stáhněte artefakt BrightnessMinMax-apk.
 
-## Sestavení v Android Studiu
-Otevřete složku jako projekt a zvolte Build > Build APK(s).
-
-## Použití v telefonu
-1. Zapněte přepínač, aplikace vás pošle povolit "Úpravu systémových nastavení".
-2. Nastavte minimální (a případně maximální) jas.
-3. Nastavení > Aplikace > BrightnessMinMax > Spořič baterie: "Bez omezení" a povolit automatické spuštění (Xiaomi jinak službu na pozadí ukončí).
-4. Po restartu se aplikace spustí sama (na Xiaomi musí mít povolené automatické spouštění).
+## Použití
+1. Zapněte přepínač a povolte "Úpravu systémových nastavení".
+2. Nastavte jas ve tmě, práh tmy a práh automatiky.
+3. Nastavení > Aplikace > BrightnessMinMax: baterie "Bez omezení", povolit automatické spuštění.

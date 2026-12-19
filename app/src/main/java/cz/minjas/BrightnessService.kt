@@ -19,55 +19,46 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
-import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.expm1
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
 /**
- * Čte světelný senzor a nastavuje jas v rozsahu <min, max> zadaném v aplikaci.
- * Jas nikdy nejde pod minimum. Změna nastavení se projeví okamžitě.
+ * Hybridní režim:
+ *  - ve tmě (pod prahem "tma") drží pevný minimální jas (ruční režim),
+ *  - nad prahem "automatika" nechá jas na systémovém automatickém režimu.
+ * Mezi prahy platí hystereze (zůstane se v dosavadním režimu).
  */
 class BrightnessService : Service(), SensorEventListener {
+
+    private enum class Mode { UNKNOWN, DARK, AUTO }
 
     private lateinit var sensorManager: SensorManager
     private lateinit var prefs: SharedPreferences
     private var lightSensor: Sensor? = null
     private var listening = false
 
-    private var lastLux = 0f      // hodnota světla, podle které se počítá jas
-    private var smoothLux = 0f    // průměrované světlo ze senzoru
-    private var rawLux = 0f       // poslední surová hodnota senzoru
-    private var lastEventMs = 0L
+    private var rawLux = 0f
+    private var smoothX = 0f      // průměrované světlo v logaritmické škále ln(1 + lx)
+    private var smoothLux = 0f    // totéž v lx
     private var haveLux = false
-    private var current = -1f
-    private var targetValue = -1
+
+    private var mode = Mode.UNKNOWN
+    private var lastSwitchMs = 0L
 
     private val handler = Handler(Looper.getMainLooper())
 
-    // Plynule dotáhne jas na cílovou hodnotu (nezávisle na frekvenci senzoru).
-    private val stepper = object : Runnable {
+    // Vyhlazování běží podle času (senzor hlásí jen změny, ne ustálený stav).
+    private val smoothRunnable = object : Runnable {
         override fun run() {
-            if (!Settings.System.canWrite(this@BrightnessService) || targetValue < 0) return
-            if (current < 0f) current = readSystemBrightness().toFloat()
-
-            val diff = targetValue - current
-            if (abs(diff) <= 1f) {
-                current = targetValue.toFloat()
-            } else {
-                var step = diff * 0.1f
-                if (abs(step) < 1f) step = if (diff > 0) 1f else -1f
-                if (abs(step) > 3f) step = if (diff > 0) 3f else -3f
-                current += step
-            }
-            applyBrightness(current.roundToInt())
-
-            if (current.roundToInt() != targetValue) handler.postDelayed(this, 40)
+            if (haveLux) smoothStep(0.2f)
+            handler.postDelayed(this, 200)
         }
     }
 
-    // Pravidelně obnovuje notifikaci (světlo ze senzoru a aktuální jas).
     private val notifRunnable = object : Runnable {
         override fun run() {
             updateNotification()
@@ -78,20 +69,19 @@ class BrightnessService : Service(), SensorEventListener {
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_SCREEN_ON) {
-                current = -1f
+                haveLux = false   // vyhlazování se znovu inicializuje z první hodnoty senzoru
                 startListening()
-                if (haveLux) updateTarget(force = true)
             } else {
                 stopListening()
-                handler.removeCallbacks(stepper)
             }
         }
     }
 
     // Držet jako pole: SharedPreferences si listener ukládá jen slabě.
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == MainActivity.KEY_MIN || key == MainActivity.KEY_MAX) {
-            if (haveLux) updateTarget(force = true)
+        when (key) {
+            MainActivity.KEY_MIN -> if (mode == Mode.DARK) applyMode()
+            MainActivity.KEY_DARK, MainActivity.KEY_AUTO -> if (haveLux) evaluate(force = false)
         }
     }
 
@@ -111,17 +101,103 @@ class BrightnessService : Service(), SensorEventListener {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundCompat()
-        if (Settings.System.canWrite(this)) {
-            // Vypne systémový automatický jas, jas řídí tato aplikace.
-            Settings.System.putInt(
-                contentResolver,
-                Settings.System.SCREEN_BRIGHTNESS_MODE,
-                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
-            )
-            startListening()
-        }
+        mode = Mode.UNKNOWN
+        haveLux = false
+        if (Settings.System.canWrite(this)) startListening()
         return START_STICKY
     }
+
+    // ---------- logika ----------
+
+    private fun smoothStep(dt: Float) {
+        // Rychlost přepnutí: časová konstanta průměrování (rychlá 1 s, střední 2 s, pomalá 4 s)
+        val tau = when (prefs.getInt(MainActivity.KEY_SMOOTH, 1)) {
+            0 -> 1f
+            2 -> 4f
+            else -> 2f
+        }
+        smoothX += (ln(1f + rawLux) - smoothX) * (1f - exp(-dt / tau))
+        smoothLux = expm1(smoothX.toDouble()).toFloat()
+        evaluate(force = false)
+    }
+
+    private fun evaluate(force: Boolean) {
+        val darkLx = prefs.getInt(MainActivity.KEY_DARK, 8).toFloat()
+        val autoLx = prefs.getInt(MainActivity.KEY_AUTO, 15).toFloat().coerceAtLeast(darkLx + 1f)
+
+        val wanted = when {
+            mode == Mode.UNKNOWN -> if (smoothLux < darkLx) Mode.DARK else Mode.AUTO
+            smoothLux < darkLx -> Mode.DARK
+            smoothLux > autoLx -> Mode.AUTO
+            else -> mode
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        if (wanted != mode) {
+            // Ochrana proti rychlému přepínání tam a zpět.
+            if (mode != Mode.UNKNOWN && now - lastSwitchMs < MIN_DWELL_MS) return
+            mode = wanted
+            lastSwitchMs = now
+            applyMode()
+        } else if (force) {
+            applyMode()
+        }
+    }
+
+    private fun applyMode() {
+        if (!Settings.System.canWrite(this)) return
+        when (mode) {
+            Mode.DARK -> {
+                Settings.System.putInt(
+                    contentResolver,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+                )
+                val min = prefs.getInt(MainActivity.KEY_MIN, 8).coerceIn(1, 255)
+                Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, min)
+            }
+            Mode.AUTO -> Settings.System.putInt(
+                contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+            )
+            Mode.UNKNOWN -> {}
+        }
+        updateNotification()
+    }
+
+    override fun onSensorChanged(event: SensorEvent) {
+        rawLux = event.values[0].coerceAtLeast(0f)
+        if (!haveLux) {
+            smoothX = ln(1f + rawLux)
+            smoothLux = rawLux
+            haveLux = true
+            evaluate(force = false)
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+    // ---------- senzor ----------
+
+    private fun startListening() {
+        if (listening) return
+        val sensor = lightSensor ?: return
+        sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL)
+        listening = true
+        handler.post(smoothRunnable)
+        handler.post(notifRunnable)
+    }
+
+    private fun stopListening() {
+        if (!listening) return
+        sensorManager.unregisterListener(this)
+        listening = false
+        handler.removeCallbacks(smoothRunnable)
+        handler.removeCallbacks(notifRunnable)
+    }
+
+    // ---------- notifikace ----------
 
     private fun startForegroundCompat() {
         val nm = getSystemService(NotificationManager::class.java)
@@ -129,7 +205,6 @@ class BrightnessService : Service(), SensorEventListener {
             NotificationChannel(CHANNEL_ID, "BrightnessMinMax", NotificationManager.IMPORTANCE_MIN)
         )
         val notification = buildNotification()
-
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -138,19 +213,23 @@ class BrightnessService : Service(), SensorEventListener {
     }
 
     private fun buildNotification(): Notification {
-        val brightness = readSystemBrightness()
-        val pct = brightness * 100 / 255
-        val minV = prefs.getInt(MainActivity.KEY_MIN, 50)
-        val maxV = prefs.getInt(MainActivity.KEY_MAX, 255)
+        val min = prefs.getInt(MainActivity.KEY_MIN, 8).coerceIn(1, 255)
+        val darkLx = prefs.getInt(MainActivity.KEY_DARK, 8)
+        val autoLx = prefs.getInt(MainActivity.KEY_AUTO, 15).coerceAtLeast(darkLx + 1)
 
+        val modeText = when (mode) {
+            Mode.DARK -> "Tma: pevný minimální jas $min/255 (${min * 100 / 255} %)"
+            Mode.AUTO -> "Automatický jas systému"
+            Mode.UNKNOWN -> "Čekám na údaj ze senzoru"
+        }
         val short: String
         val big: String
         if (haveLux) {
-            short = "${fmtLux(rawLux)} lx · jas $brightness/255 ($pct %)"
-            val target = if (targetValue >= 0) targetValue.toString() else "–"
+            val modeShort = if (mode == Mode.DARK) "tma, jas $min/255" else "automatika"
+            short = "${fmtLux(rawLux)} lx · $modeShort"
             big = "Senzor: ${fmtLux(rawLux)} lx (průměr ${fmtLux(smoothLux)} lx)\n" +
-                "Jas: $brightness/255 ($pct %), cíl $target\n" +
-                "Rozsah: $minV–$maxV"
+                "$modeText\n" +
+                "Tma pod $darkLx lx, automatika nad $autoLx lx"
         } else {
             short = "Čekám na údaj ze senzoru světla…"
             big = short
@@ -178,106 +257,10 @@ class BrightnessService : Service(), SensorEventListener {
     private fun fmtLux(v: Float): String =
         if (v < 10f) String.format(java.util.Locale.getDefault(), "%.1f", v) else v.roundToInt().toString()
 
-    private fun startListening() {
-        if (listening) return
-        val sensor = lightSensor ?: return
-        sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL)
-        listening = true
-        handler.post(notifRunnable)
-    }
-
-    private fun stopListening() {
-        if (!listening) return
-        sensorManager.unregisterListener(this)
-        listening = false
-        handler.removeCallbacks(notifRunnable)
-    }
-
-    override fun onSensorChanged(event: SensorEvent) {
-        val raw = event.values[0].coerceAtLeast(0f)
-        rawLux = raw
-        val now = System.currentTimeMillis()
-
-        if (!haveLux) {
-            smoothLux = raw
-            lastLux = raw
-            haveLux = true
-            lastEventMs = now
-            updateTarget(force = true)
-            return
-        }
-
-        // Plynulost: časová konstanta průměrování (rychlá 1 s, střední 3 s, pomalá 6 s)
-        val tau = when (prefs.getInt(MainActivity.KEY_SMOOTH, 1)) {
-            0 -> 1f
-            2 -> 6f
-            else -> 3f
-        }
-        // Citlivost: nízká = jas se mění až při velké změně světla
-        val threshold = when (prefs.getInt(MainActivity.KEY_SENS, 1)) {
-            0 -> 0.5f
-            2 -> 0.15f
-            else -> 0.3f
-        }
-
-        val dt = (now - lastEventMs).coerceIn(1L, 10_000L) / 1000f
-        lastEventMs = now
-        val alpha = 1f - exp(-dt / tau)
-        smoothLux += (raw - smoothLux) * alpha
-
-        // Jas přepočítáme až při dostatečné změně světla (hystereze).
-        if (abs(ln((smoothLux + 1f) / (lastLux + 1f))) > threshold) {
-            lastLux = smoothLux
-            updateTarget(force = false)
-        }
-    }
-
-    /** Spočítá cílový jas z posledního luxu a nastavení a spustí plynulý přechod. */
-    private fun updateTarget(force: Boolean) {
-        val minVal = prefs.getInt(MainActivity.KEY_MIN, 50).coerceIn(1, 255)
-        val maxVal = prefs.getInt(MainActivity.KEY_MAX, 255).coerceIn(1, 255).coerceAtLeast(minVal)
-
-        // Pevný tvar křivky (0..1), natažený přesně mezi nastavené minimum a maximum.
-        val fraction = ((curve(lastLux) - CURVE_Y.first()) / (CURVE_Y.last() - CURVE_Y.first()))
-            .coerceIn(0f, 1f)
-        val newTarget = (minVal + (maxVal - minVal) * fraction).roundToInt().coerceIn(minVal, maxVal)
-
-        // Drobné kolísání senzoru ignorujeme (kromě změny nastavení).
-        if (!force && targetValue >= 0 && abs(newTarget - targetValue) < 2 &&
-            newTarget != minVal && newTarget != maxVal
-        ) return
-
-        targetValue = newTarget
-        handler.removeCallbacks(stepper)
-        handler.post(stepper)
-    }
-
-    /** Lineární interpolace mezi body křivky v logaritmické ose světla. */
-    private fun curve(lux: Float): Float {
-        val x = ln(1f + lux)
-        if (x <= CURVE_X[0]) return CURVE_Y[0]
-        for (i in 1 until CURVE_X.size) {
-            if (x <= CURVE_X[i]) {
-                val t = (x - CURVE_X[i - 1]) / (CURVE_X[i] - CURVE_X[i - 1])
-                return CURVE_Y[i - 1] + (CURVE_Y[i] - CURVE_Y[i - 1]) * t
-            }
-        }
-        return CURVE_Y.last()
-    }
-
-    private fun readSystemBrightness(): Int =
-        Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
-
-    private fun applyBrightness(value: Int) {
-        if (value != readSystemBrightness()) {
-            Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, value)
-        }
-    }
-
-    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    // ---------- životní cyklus ----------
 
     override fun onDestroy() {
-        handler.removeCallbacks(stepper)
+        handler.removeCallbacks(smoothRunnable)
         handler.removeCallbacks(notifRunnable)
         prefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
         stopListening()
@@ -298,9 +281,6 @@ class BrightnessService : Service(), SensorEventListener {
     companion object {
         private const val CHANNEL_ID = "minjas"
         private const val NOTIFICATION_ID = 1
-        // Body křivky: světlo (lx) -> jas (1-255)
-        private val CURVE_LUX = floatArrayOf(0f, 5f, 20f, 50f, 100f, 300f, 1000f, 3000f, 10000f)
-        private val CURVE_Y = floatArrayOf(8f, 30f, 55f, 80f, 100f, 140f, 190f, 235f, 255f)
-        private val CURVE_X = FloatArray(CURVE_LUX.size) { ln(1f + CURVE_LUX[it]) }
+        private const val MIN_DWELL_MS = 3000L
     }
 }
