@@ -159,14 +159,26 @@ class BrightnessService : Service(), SensorEventListener {
             return
         }
 
-        // Časové průměrování (časová konstanta ~3 s)
+        // Plynulost: časová konstanta průměrování (rychlá 1 s, střední 3 s, pomalá 6 s)
+        val tau = when (prefs.getInt(MainActivity.KEY_SMOOTH, 1)) {
+            0 -> 1f
+            2 -> 6f
+            else -> 3f
+        }
+        // Citlivost: nízká = jas se mění až při velké změně světla
+        val threshold = when (prefs.getInt(MainActivity.KEY_SENS, 1)) {
+            0 -> 0.5f
+            2 -> 0.15f
+            else -> 0.3f
+        }
+
         val dt = (now - lastEventMs).coerceIn(1L, 10_000L) / 1000f
         lastEventMs = now
-        val alpha = 1f - exp(-dt / 3f)
+        val alpha = 1f - exp(-dt / tau)
         smoothLux += (raw - smoothLux) * alpha
 
-        // Jas přepočítáme až při změně světla zhruba o třetinu (hystereze).
-        if (abs(ln((smoothLux + 1f) / (lastLux + 1f))) > 0.3f) {
+        // Jas přepočítáme až při dostatečné změně světla (hystereze).
+        if (abs(ln((smoothLux + 1f) / (lastLux + 1f))) > threshold) {
             lastLux = smoothLux
             updateTarget(force = false)
         }
@@ -177,8 +189,9 @@ class BrightnessService : Service(), SensorEventListener {
         val minVal = prefs.getInt(MainActivity.KEY_MIN, 50).coerceIn(1, 255)
         val maxVal = prefs.getInt(MainActivity.KEY_MAX, 255).coerceIn(1, 255).coerceAtLeast(minVal)
 
-        // lux -> 0..1 (logaritmicky, plný jas kolem 5000 lx)
-        val fraction = (ln(1f + lastLux) / ln(1f + FULL_LUX)).coerceIn(0f, 1f)
+        // Pevný tvar křivky (0..1), natažený přesně mezi nastavené minimum a maximum.
+        val fraction = ((curve(lastLux) - CURVE_Y.first()) / (CURVE_Y.last() - CURVE_Y.first()))
+            .coerceIn(0f, 1f)
         val newTarget = (minVal + (maxVal - minVal) * fraction).roundToInt().coerceIn(minVal, maxVal)
 
         // Drobné kolísání senzoru ignorujeme (kromě změny nastavení).
@@ -189,6 +202,19 @@ class BrightnessService : Service(), SensorEventListener {
         targetValue = newTarget
         handler.removeCallbacks(stepper)
         handler.post(stepper)
+    }
+
+    /** Lineární interpolace mezi body křivky v logaritmické ose světla. */
+    private fun curve(lux: Float): Float {
+        val x = ln(1f + lux)
+        if (x <= CURVE_X[0]) return CURVE_Y[0]
+        for (i in 1 until CURVE_X.size) {
+            if (x <= CURVE_X[i]) {
+                val t = (x - CURVE_X[i - 1]) / (CURVE_X[i] - CURVE_X[i - 1])
+                return CURVE_Y[i - 1] + (CURVE_Y[i] - CURVE_Y[i - 1]) * t
+            }
+        }
+        return CURVE_Y.last()
     }
 
     private fun readSystemBrightness(): Int =
@@ -221,6 +247,9 @@ class BrightnessService : Service(), SensorEventListener {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
-        private const val FULL_LUX = 5000f
+        // Body křivky: světlo (lx) -> jas (1-255)
+        private val CURVE_LUX = floatArrayOf(0f, 5f, 20f, 50f, 100f, 300f, 1000f, 3000f, 10000f)
+        private val CURVE_Y = floatArrayOf(8f, 30f, 55f, 80f, 100f, 140f, 190f, 235f, 255f)
+        private val CURVE_X = FloatArray(CURVE_LUX.size) { ln(1f + CURVE_LUX[it]) }
     }
 }

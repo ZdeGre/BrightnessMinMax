@@ -11,9 +11,12 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
@@ -62,8 +65,12 @@ class MainActivity : Activity() {
         root.addView(maxText)
         root.addView(row(maxBar))
 
+        root.addView(choice("Citlivost na změnu světla", KEY_SENS, listOf("Nízká", "Střední", "Vysoká")))
+        root.addView(choice("Plynulost přechodů", KEY_SMOOTH, listOf("Rychlá", "Střední", "Pomalá")))
+
         root.addView(TextView(this).apply {
-            text = "Hodnoty jsou na stupnici 1–255 (jemné ovládání tlačítky − a +)."
+            text = "Hodnoty jsou na stupnici 1–255 (jemné ovládání tlačítky − a +).\n" +
+                "Klidnější displej: nízká citlivost a pomalá plynulost."
             textSize = 12f
             setPadding(0, dp(24), 0, 0)
         })
@@ -102,6 +109,32 @@ class MainActivity : Activity() {
             if (updating) return@setOnCheckedChangeListener
             if (checked) enable() else disable()
         }
+    }
+
+    /** Volba ze tří možností (0 = první, 1 = střední, 2 = třetí), výchozí je střední. */
+    private fun choice(title: String, key: String, labels: List<String>): LinearLayout {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(24), 0, 0)
+        }
+        box.addView(TextView(this).apply { text = title })
+        val group = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val saved = prefs.getInt(key, 1).coerceIn(0, 2)
+        labels.forEachIndexed { i, label ->
+            val rb = RadioButton(this).apply {
+                id = View.generateViewId()
+                text = label
+                setPadding(0, 0, dp(16), 0)
+            }
+            group.addView(rb)
+            if (i == saved) rb.isChecked = true
+        }
+        group.setOnCheckedChangeListener { g, checkedId ->
+            val idx = g.indexOfChild(g.findViewById<View>(checkedId))
+            if (idx >= 0) prefs.edit().putInt(key, idx).apply()
+        }
+        box.addView(group)
+        return box
     }
 
     /** Posuvník s tlačítky − a + pro krok o 1. */
@@ -181,6 +214,8 @@ class MainActivity : Activity() {
         const val KEY_MIN = "min_raw"
         const val KEY_MAX = "max_raw"
         const val KEY_ENABLED = "enabled"
+        const val KEY_SENS = "sens"
+        const val KEY_SMOOTH = "smooth"
         const val MAX_VALUE = 255
     }
 }
