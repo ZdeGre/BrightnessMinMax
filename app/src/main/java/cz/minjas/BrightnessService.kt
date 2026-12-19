@@ -66,10 +66,10 @@ class BrightnessService : Service(), SensorEventListener {
         val channelId = "minjas"
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
-            NotificationChannel(channelId, "BrightnesMinMax", NotificationManager.IMPORTANCE_MIN)
+            NotificationChannel(channelId, "BrightnessMinMax", NotificationManager.IMPORTANCE_MIN)
         )
         val notification = Notification.Builder(this, channelId)
-            .setContentTitle("BrightnesMinMax běží")
+            .setContentTitle("BrightnessMinMax běží")
             .setContentText("Jas se řídí podle okolního světla")
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setOngoing(true)

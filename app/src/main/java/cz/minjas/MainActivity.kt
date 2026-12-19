@@ -36,7 +36,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "BrightnesMinMax"
+            text = "BrightnessMinMax"
             textSize = 28f
         })
         root.addView(TextView(this).apply {

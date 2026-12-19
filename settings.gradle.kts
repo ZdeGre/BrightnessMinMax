@@ -11,5 +11,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "BrightnesMinMax"
+rootProject.name = "BrightnessMinMax"
 include(":app")
