@@ -10,7 +10,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.Gravity
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.Switch
@@ -51,20 +53,26 @@ class MainActivity : Activity() {
         root.addView(sw)
 
         minText = TextView(this).apply { setPadding(0, dp(32), 0, 0) }
-        minBar = SeekBar(this).apply { max = 99 }
+        minBar = SeekBar(this).apply { max = MAX_VALUE - 1 }
         maxText = TextView(this).apply { setPadding(0, dp(24), 0, 0) }
-        maxBar = SeekBar(this).apply { max = 99 }
+        maxBar = SeekBar(this).apply { max = MAX_VALUE - 1 }
 
         root.addView(minText)
-        root.addView(minBar, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        root.addView(row(minBar))
         root.addView(maxText)
-        root.addView(maxBar, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        root.addView(row(maxBar))
+
+        root.addView(TextView(this).apply {
+            text = "Hodnoty jsou na stupnici 1–255 (jemné ovládání tlačítky − a +)."
+            textSize = 12f
+            setPadding(0, dp(24), 0, 0)
+        })
 
         setContentView(root)
 
         updating = true
-        minBar.progress = prefs.getInt(KEY_MIN, 20) - 1
-        maxBar.progress = prefs.getInt(KEY_MAX, 100) - 1
+        minBar.progress = prefs.getInt(KEY_MIN, 50).coerceIn(1, MAX_VALUE) - 1
+        maxBar.progress = prefs.getInt(KEY_MAX, MAX_VALUE).coerceIn(1, MAX_VALUE) - 1
         sw.isChecked = prefs.getBoolean(KEY_ENABLED, false)
         updating = false
         refreshLabels()
@@ -96,9 +104,30 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Posuvník s tlačítky − a + pro krok o 1. */
+    private fun row(bar: SeekBar): LinearLayout {
+        val minus = Button(this).apply {
+            text = "−"
+            minWidth = dp(56)
+            setOnClickListener { bar.progress = (bar.progress - 1).coerceAtLeast(0) }
+        }
+        val plus = Button(this).apply {
+            text = "+"
+            minWidth = dp(56)
+            setOnClickListener { bar.progress = (bar.progress + 1).coerceAtMost(bar.max) }
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(minus)
+            addView(bar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(plus)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
-        // Po restartu telefonu stačí aplikaci otevřít a služba se obnoví.
+        // Po otevření aplikace se služba obnoví, pokud byla zapnutá.
         if (prefs.getBoolean(KEY_ENABLED, false)) {
             if (Settings.System.canWrite(this)) startBrightnessService() else setSwitch(false)
         }
@@ -139,16 +168,19 @@ class MainActivity : Activity() {
     }
 
     private fun refreshLabels() {
-        minText.text = "Minimální jas: ${minBar.progress + 1} %"
-        maxText.text = "Maximální jas: ${maxBar.progress + 1} %"
+        val mn = minBar.progress + 1
+        val mx = maxBar.progress + 1
+        minText.text = "Minimální jas: $mn / 255 (${mn * 100 / 255} %)"
+        maxText.text = "Maximální jas: $mx / 255 (${mx * 100 / 255} %)"
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     companion object {
         const val PREFS = "minjas"
-        const val KEY_MIN = "min"
-        const val KEY_MAX = "max"
+        const val KEY_MIN = "min_raw"
+        const val KEY_MAX = "max_raw"
         const val KEY_ENABLED = "enabled"
+        const val MAX_VALUE = 255
     }
 }

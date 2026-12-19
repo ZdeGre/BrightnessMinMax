@@ -20,6 +20,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
@@ -34,7 +35,9 @@ class BrightnessService : Service(), SensorEventListener {
     private var lightSensor: Sensor? = null
     private var listening = false
 
-    private var lastLux = 0f
+    private var lastLux = 0f      // hodnota světla, podle které se počítá jas
+    private var smoothLux = 0f    // průměrované světlo ze senzoru
+    private var lastEventMs = 0L
     private var haveLux = false
     private var current = -1f
     private var targetValue = -1
@@ -51,8 +54,9 @@ class BrightnessService : Service(), SensorEventListener {
             if (abs(diff) <= 1f) {
                 current = targetValue.toFloat()
             } else {
-                var step = diff * 0.25f
+                var step = diff * 0.1f
                 if (abs(step) < 1f) step = if (diff > 0) 1f else -1f
+                if (abs(step) > 3f) step = if (diff > 0) 3f else -3f
                 current += step
             }
             applyBrightness(current.roundToInt())
@@ -143,17 +147,35 @@ class BrightnessService : Service(), SensorEventListener {
     }
 
     override fun onSensorChanged(event: SensorEvent) {
-        lastLux = event.values[0].coerceAtLeast(0f)
-        haveLux = true
-        updateTarget(force = false)
+        val raw = event.values[0].coerceAtLeast(0f)
+        val now = System.currentTimeMillis()
+
+        if (!haveLux) {
+            smoothLux = raw
+            lastLux = raw
+            haveLux = true
+            lastEventMs = now
+            updateTarget(force = true)
+            return
+        }
+
+        // Časové průměrování (časová konstanta ~3 s)
+        val dt = (now - lastEventMs).coerceIn(1L, 10_000L) / 1000f
+        lastEventMs = now
+        val alpha = 1f - exp(-dt / 3f)
+        smoothLux += (raw - smoothLux) * alpha
+
+        // Jas přepočítáme až při změně světla zhruba o třetinu (hystereze).
+        if (abs(ln((smoothLux + 1f) / (lastLux + 1f))) > 0.3f) {
+            lastLux = smoothLux
+            updateTarget(force = false)
+        }
     }
 
     /** Spočítá cílový jas z posledního luxu a nastavení a spustí plynulý přechod. */
     private fun updateTarget(force: Boolean) {
-        val minPct = prefs.getInt(MainActivity.KEY_MIN, 20)
-        val maxPct = prefs.getInt(MainActivity.KEY_MAX, 100).coerceAtLeast(minPct)
-        val minVal = pctToValue(minPct)
-        val maxVal = pctToValue(maxPct)
+        val minVal = prefs.getInt(MainActivity.KEY_MIN, 50).coerceIn(1, 255)
+        val maxVal = prefs.getInt(MainActivity.KEY_MAX, 255).coerceIn(1, 255).coerceAtLeast(minVal)
 
         // lux -> 0..1 (logaritmicky, plný jas kolem 5000 lx)
         val fraction = (ln(1f + lastLux) / ln(1f + FULL_LUX)).coerceIn(0f, 1f)
@@ -197,8 +219,6 @@ class BrightnessService : Service(), SensorEventListener {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
-
-    private fun pctToValue(pct: Int): Int = (pct * 255 / 100).coerceIn(1, 255)
 
     companion object {
         private const val FULL_LUX = 5000f
