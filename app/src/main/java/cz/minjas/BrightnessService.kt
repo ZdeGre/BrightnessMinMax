@@ -8,31 +8,76 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
+import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
 /**
  * Čte světelný senzor a nastavuje jas v rozsahu <min, max> zadaném v aplikaci.
- * Jas nikdy nejde pod minimum.
+ * Jas nikdy nejde pod minimum. Změna nastavení se projeví okamžitě.
  */
 class BrightnessService : Service(), SensorEventListener {
 
     private lateinit var sensorManager: SensorManager
+    private lateinit var prefs: SharedPreferences
     private var lightSensor: Sensor? = null
     private var listening = false
+
+    private var lastLux = 0f
+    private var haveLux = false
     private var current = -1f
+    private var targetValue = -1
+
+    private val handler = Handler(Looper.getMainLooper())
+
+    // Plynule dotáhne jas na cílovou hodnotu (nezávisle na frekvenci senzoru).
+    private val stepper = object : Runnable {
+        override fun run() {
+            if (!Settings.System.canWrite(this@BrightnessService) || targetValue < 0) return
+            if (current < 0f) current = readSystemBrightness().toFloat()
+
+            val diff = targetValue - current
+            if (abs(diff) <= 1f) {
+                current = targetValue.toFloat()
+            } else {
+                var step = diff * 0.25f
+                if (abs(step) < 1f) step = if (diff > 0) 1f else -1f
+                current += step
+            }
+            applyBrightness(current.roundToInt())
+
+            if (current.roundToInt() != targetValue) handler.postDelayed(this, 40)
+        }
+    }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == Intent.ACTION_SCREEN_ON) startListening() else stopListening()
+            if (intent.action == Intent.ACTION_SCREEN_ON) {
+                current = -1f
+                startListening()
+                if (haveLux) updateTarget(force = true)
+            } else {
+                stopListening()
+                handler.removeCallbacks(stepper)
+            }
+        }
+    }
+
+    // Držet jako pole: SharedPreferences si listener ukládá jen slabě.
+    private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == MainActivity.KEY_MIN || key == MainActivity.KEY_MAX) {
+            if (haveLux) updateTarget(force = true)
         }
     }
 
@@ -40,6 +85,8 @@ class BrightnessService : Service(), SensorEventListener {
         super.onCreate()
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         lightSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LIGHT)
+        prefs = getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+        prefs.registerOnSharedPreferenceChangeListener(prefsListener)
 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
@@ -96,25 +143,37 @@ class BrightnessService : Service(), SensorEventListener {
     }
 
     override fun onSensorChanged(event: SensorEvent) {
-        if (!Settings.System.canWrite(this)) return
+        lastLux = event.values[0].coerceAtLeast(0f)
+        haveLux = true
+        updateTarget(force = false)
+    }
 
-        val prefs = getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+    /** Spočítá cílový jas z posledního luxu a nastavení a spustí plynulý přechod. */
+    private fun updateTarget(force: Boolean) {
         val minPct = prefs.getInt(MainActivity.KEY_MIN, 20)
         val maxPct = prefs.getInt(MainActivity.KEY_MAX, 100).coerceAtLeast(minPct)
         val minVal = pctToValue(minPct)
         val maxVal = pctToValue(maxPct)
 
         // lux -> 0..1 (logaritmicky, plný jas kolem 5000 lx)
-        val lux = event.values[0].coerceAtLeast(0f)
-        val fraction = (ln(1f + lux) / ln(1f + FULL_LUX)).coerceIn(0f, 1f)
-        val target = minVal + (maxVal - minVal) * fraction
+        val fraction = (ln(1f + lastLux) / ln(1f + FULL_LUX)).coerceIn(0f, 1f)
+        val newTarget = (minVal + (maxVal - minVal) * fraction).roundToInt().coerceIn(minVal, maxVal)
 
-        // Plynulý přechod
-        current = if (current < 0f) target else current + (target - current) * 0.3f
+        // Drobné kolísání senzoru ignorujeme (kromě změny nastavení).
+        if (!force && targetValue >= 0 && abs(newTarget - targetValue) < 2 &&
+            newTarget != minVal && newTarget != maxVal
+        ) return
 
-        val value = current.roundToInt().coerceIn(minVal, maxVal)
-        val now = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, -1)
-        if (value != now) {
+        targetValue = newTarget
+        handler.removeCallbacks(stepper)
+        handler.post(stepper)
+    }
+
+    private fun readSystemBrightness(): Int =
+        Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+
+    private fun applyBrightness(value: Int) {
+        if (value != readSystemBrightness()) {
             Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, value)
         }
     }
@@ -122,6 +181,8 @@ class BrightnessService : Service(), SensorEventListener {
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
     override fun onDestroy() {
+        handler.removeCallbacks(stepper)
+        prefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
         stopListening()
         unregisterReceiver(screenReceiver)
         // Vrátí systémový automatický jas.
