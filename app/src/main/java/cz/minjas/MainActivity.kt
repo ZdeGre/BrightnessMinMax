@@ -17,6 +17,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
@@ -118,7 +119,11 @@ class MainActivity : Activity() {
             setPadding(0, dp(24), 0, 0)
         })
 
-        setContentView(root)
+        // The content is taller than many screens, so it must be scrollable.
+        setContentView(ScrollView(this).apply {
+            isFillViewport = true
+            addView(root)
+        })
 
         updating = true
         for (s in allSliders()) s.value = prefs.getInt(s.key, s.def)
