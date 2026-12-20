@@ -28,14 +28,15 @@ import kotlin.math.ln
 import kotlin.math.roundToInt
 
 /**
- * Hybrid mode:
+ * Hybrid mode with three zones:
  *  - in the dark (below the "dark" threshold) it holds a fixed minimum brightness (manual mode),
- *  - above the "auto" threshold it hands brightness back to the system's adaptive brightness.
- * Between the two thresholds hysteresis applies (the current mode is kept).
+ *  - in normal light (between "auto" and "bright") the system's adaptive brightness is in control,
+ *  - in very bright light (above the "bright" threshold, optional) it holds a fixed maximum brightness.
+ * Between the thresholds hysteresis applies (the current mode is kept).
  */
 class BrightnessService : Service(), SensorEventListener {
 
-    private enum class Mode { UNKNOWN, DARK, AUTO }
+    private enum class Mode { UNKNOWN, DARK, AUTO, BRIGHT }
 
     private lateinit var sensorManager: SensorManager
     private lateinit var prefs: SharedPreferences
@@ -90,7 +91,10 @@ class BrightnessService : Service(), SensorEventListener {
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
             MainActivity.KEY_MIN -> if (mode == Mode.DARK) applyMode()
-            MainActivity.KEY_DARK, MainActivity.KEY_AUTO -> if (haveLux) evaluate(force = false)
+            MainActivity.KEY_MAX -> if (mode == Mode.BRIGHT) applyMode()
+            MainActivity.KEY_DARK, MainActivity.KEY_AUTO,
+            MainActivity.KEY_BRIGHT, MainActivity.KEY_MAX_ENABLED,
+            MainActivity.KEY_MIN_ENABLED -> if (haveLux) evaluate(force = false)
         }
     }
 
@@ -135,10 +139,28 @@ class BrightnessService : Service(), SensorEventListener {
         val darkLx = prefs.getInt(MainActivity.KEY_DARK, 8).toFloat()
         val autoLx = prefs.getInt(MainActivity.KEY_AUTO, 15).toFloat().coerceAtLeast(darkLx + 1f)
 
+        // Minimum brightness is optional; when disabled the "dark" zone can never be reached.
+        val darkActive = if (prefs.getBoolean(MainActivity.KEY_MIN_ENABLED, true)) darkLx else -1f
+
+        // Maximum brightness is optional; when disabled the "bright" zone can never be reached.
+        val brightLx = if (prefs.getBoolean(MainActivity.KEY_MAX_ENABLED, false)) {
+            prefs.getInt(MainActivity.KEY_BRIGHT, 2000).toFloat().coerceAtLeast(autoLx + 1f)
+        } else {
+            Float.MAX_VALUE
+        }
+        // Leave the bright zone only after light drops clearly below the threshold (hysteresis).
+        val brightExitLx = brightLx * BRIGHT_EXIT_FACTOR
+
         val wanted = when {
-            mode == Mode.UNKNOWN -> if (smoothLux < darkLx) Mode.DARK else Mode.AUTO
-            smoothLux < darkLx -> Mode.DARK
-            smoothLux > autoLx -> Mode.AUTO
+            mode == Mode.UNKNOWN -> when {
+                smoothLux < darkActive -> Mode.DARK
+                smoothLux > brightLx -> Mode.BRIGHT
+                else -> Mode.AUTO
+            }
+            smoothLux < darkActive -> Mode.DARK
+            smoothLux > brightLx -> Mode.BRIGHT
+            mode == Mode.DARK -> if (darkActive < 0f || smoothLux > autoLx) Mode.AUTO else Mode.DARK
+            mode == Mode.BRIGHT -> if (smoothLux < brightExitLx) Mode.AUTO else Mode.BRIGHT
             else -> mode
         }
 
@@ -157,15 +179,8 @@ class BrightnessService : Service(), SensorEventListener {
     private fun applyMode() {
         if (!Settings.System.canWrite(this)) return
         when (mode) {
-            Mode.DARK -> {
-                Settings.System.putInt(
-                    contentResolver,
-                    Settings.System.SCREEN_BRIGHTNESS_MODE,
-                    Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
-                )
-                val min = prefs.getInt(MainActivity.KEY_MIN, 8).coerceIn(1, 255)
-                Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, min)
-            }
+            Mode.DARK -> setManualBrightness(prefs.getInt(MainActivity.KEY_MIN, 8))
+            Mode.BRIGHT -> setManualBrightness(prefs.getInt(MainActivity.KEY_MAX, 255))
             Mode.AUTO -> Settings.System.putInt(
                 contentResolver,
                 Settings.System.SCREEN_BRIGHTNESS_MODE,
@@ -174,6 +189,15 @@ class BrightnessService : Service(), SensorEventListener {
             Mode.UNKNOWN -> {}
         }
         updateNotification()
+    }
+
+    private fun setManualBrightness(level: Int) {
+        Settings.System.putInt(
+            contentResolver,
+            Settings.System.SCREEN_BRIGHTNESS_MODE,
+            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+        )
+        Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, level.coerceIn(1, 255))
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -231,20 +255,33 @@ class BrightnessService : Service(), SensorEventListener {
         val min = prefs.getInt(MainActivity.KEY_MIN, 8).coerceIn(1, 255)
         val darkLx = prefs.getInt(MainActivity.KEY_DARK, 8)
         val autoLx = prefs.getInt(MainActivity.KEY_AUTO, 15).coerceAtLeast(darkLx + 1)
+        val max = prefs.getInt(MainActivity.KEY_MAX, 255).coerceIn(1, 255)
+        val minOn = prefs.getBoolean(MainActivity.KEY_MIN_ENABLED, true)
+        val maxOn = prefs.getBoolean(MainActivity.KEY_MAX_ENABLED, false)
+        val brightLx = prefs.getInt(MainActivity.KEY_BRIGHT, 2000).coerceAtLeast(autoLx + 1)
 
         val modeText = when (mode) {
             Mode.DARK -> "Dark: fixed minimum brightness $min/255 (${min * 100 / 255}%)"
+            Mode.BRIGHT -> "Bright: fixed maximum brightness $max/255 (${max * 100 / 255}%)"
             Mode.AUTO -> "System adaptive brightness"
             Mode.UNKNOWN -> "Waiting for sensor reading"
         }
         val short: String
         val big: String
         if (haveLux) {
-            val modeShort = if (mode == Mode.DARK) "dark, brightness $min/255" else "auto"
+            val modeShort = when (mode) {
+                Mode.DARK -> "dark, brightness $min/255"
+                Mode.BRIGHT -> "bright, brightness $max/255"
+                else -> "auto"
+            }
             short = "${fmtLux(rawLux)} lx · $modeShort"
             big = "Sensor: ${fmtLux(rawLux)} lx (average ${fmtLux(smoothLux)} lx)\n" +
                 "$modeText\n" +
-                "Dark below $darkLx lx, auto above $autoLx lx"
+                listOfNotNull(
+                    if (minOn) "Dark below $darkLx lx, auto above $autoLx lx" else null,
+                    if (maxOn) "Max brightness above $brightLx lx" else null,
+                    if (!minOn && !maxOn) "Only system adaptive brightness is used" else null
+                ).joinToString("\n")
         } else {
             short = "Waiting for light sensor reading…"
             big = short
@@ -298,5 +335,6 @@ class BrightnessService : Service(), SensorEventListener {
         private const val NOTIFICATION_ID = 1
         private const val MIN_DWELL_MS = 3000L
         private const val RETRY_MS = 3000L
+        private const val BRIGHT_EXIT_FACTOR = 0.7f
     }
 }

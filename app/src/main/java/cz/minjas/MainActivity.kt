@@ -23,28 +23,33 @@ import android.widget.TextView
 
 class MainActivity : Activity() {
 
-    /** Slider with a label and a range lo..hi. */
+    /** Slider with a label and a range lo..hi (moving in increments of `step`). */
     private inner class Slider(
         val key: String,
         val lo: Int,
         val hi: Int,
         val def: Int,
+        val step: Int = 1,
         val title: (Int) -> String
     ) {
         val text = TextView(this@MainActivity)
-        val bar = SeekBar(this@MainActivity).apply { max = hi - lo }
+        val bar = SeekBar(this@MainActivity).apply { max = (hi - lo) / step }
         var value: Int
-            get() = bar.progress + lo
-            set(v) { bar.progress = v.coerceIn(lo, hi) - lo }
+            get() = bar.progress * step + lo
+            set(v) { bar.progress = (v.coerceIn(lo, hi) - lo) / step }
 
         fun refresh() { text.text = title(value) }
     }
 
     private lateinit var prefs: SharedPreferences
     private lateinit var sw: Switch
+    private lateinit var minSw: Switch
     private lateinit var minS: Slider
     private lateinit var darkS: Slider
     private lateinit var autoS: Slider
+    private lateinit var brightS: Slider
+    private lateinit var maxS: Slider
+    private lateinit var maxSw: Switch
     private var updating = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -54,6 +59,8 @@ class MainActivity : Activity() {
         minS = Slider(KEY_MIN, 1, 255, 8) { "Brightness in the dark: $it / 255 (${it * 100 / 255}%)" }
         darkS = Slider(KEY_DARK, 1, 50, 8) { "Dark below: $it lx" }
         autoS = Slider(KEY_AUTO, 2, 100, 15) { "Adaptive brightness above: $it lx" }
+        brightS = Slider(KEY_BRIGHT, 200, 20000, 2000, step = 100) { "Maximum brightness above: $it lx" }
+        maxS = Slider(KEY_MAX, 1, 255, 255) { "Brightness in bright light: $it / 255 (${it * 100 / 255}%)" }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -75,8 +82,28 @@ class MainActivity : Activity() {
         }
         root.addView(sw)
 
+        minSw = Switch(this).apply {
+            text = "Use minimum brightness in the dark"
+            textSize = 16f
+            setPadding(0, dp(32), 0, 0)
+        }
+        root.addView(minSw)
+
         for ((i, s) in listOf(minS, darkS, autoS).withIndex()) {
-            s.text.setPadding(0, dp(if (i == 0) 32 else 24), 0, 0)
+            s.text.setPadding(0, dp(24), 0, 0)
+            root.addView(s.text)
+            root.addView(row(s.bar))
+        }
+
+        maxSw = Switch(this).apply {
+            text = "Also use maximum brightness in bright light"
+            textSize = 16f
+            setPadding(0, dp(32), 0, 0)
+        }
+        root.addView(maxSw)
+
+        for (s in listOf(brightS, maxS)) {
+            s.text.setPadding(0, dp(24), 0, 0)
             root.addView(s.text)
             root.addView(row(s.bar))
         }
@@ -84,7 +111,8 @@ class MainActivity : Activity() {
         root.addView(choice("Switching speed", KEY_SMOOTH, listOf("Fast", "Medium", "Slow")))
 
         root.addView(TextView(this).apply {
-            text = "Below the dark threshold a fixed brightness is set. Above the auto threshold the system controls brightness. " +
+            text = "If enabled, below the dark threshold a fixed minimum brightness is set. Above the auto threshold the system controls brightness. " +
+                "If enabled, above the maximum threshold a fixed maximum brightness is set. " +
                 "Between the thresholds the current mode is kept."
             textSize = 12f
             setPadding(0, dp(24), 0, 0)
@@ -93,8 +121,10 @@ class MainActivity : Activity() {
         setContentView(root)
 
         updating = true
-        for (s in listOf(minS, darkS, autoS)) s.value = prefs.getInt(s.key, s.def)
+        for (s in allSliders()) s.value = prefs.getInt(s.key, s.def)
         sw.isChecked = prefs.getBoolean(KEY_ENABLED, false)
+        minSw.isChecked = prefs.getBoolean(KEY_MIN_ENABLED, true)
+        maxSw.isChecked = prefs.getBoolean(KEY_MAX_ENABLED, false)
         updating = false
         refreshLabels()
 
@@ -105,11 +135,16 @@ class MainActivity : Activity() {
                 // The auto threshold must stay above the dark threshold.
                 if (bar === darkS.bar && darkS.value >= autoS.value) autoS.value = darkS.value + 1
                 if (bar === autoS.bar && autoS.value <= darkS.value) darkS.value = autoS.value - 1
+                // The maximum brightness must not be lower than the minimum brightness.
+                if (bar === minS.bar && minS.value > maxS.value) maxS.value = minS.value
+                if (bar === maxS.bar && maxS.value < minS.value) minS.value = maxS.value
                 updating = false
                 prefs.edit()
                     .putInt(KEY_MIN, minS.value)
                     .putInt(KEY_DARK, darkS.value)
                     .putInt(KEY_AUTO, autoS.value)
+                    .putInt(KEY_BRIGHT, brightS.value)
+                    .putInt(KEY_MAX, maxS.value)
                     .apply()
                 refreshLabels()
             }
@@ -117,7 +152,14 @@ class MainActivity : Activity() {
             override fun onStartTrackingTouch(bar: SeekBar) {}
             override fun onStopTrackingTouch(bar: SeekBar) {}
         }
-        for (s in listOf(minS, darkS, autoS)) s.bar.setOnSeekBarChangeListener(listener)
+        for (s in allSliders()) s.bar.setOnSeekBarChangeListener(listener)
+
+        minSw.setOnCheckedChangeListener { _, checked ->
+            prefs.edit().putBoolean(KEY_MIN_ENABLED, checked).apply()
+        }
+        maxSw.setOnCheckedChangeListener { _, checked ->
+            prefs.edit().putBoolean(KEY_MAX_ENABLED, checked).apply()
+        }
 
         sw.setOnCheckedChangeListener { _, checked ->
             if (updating) return@setOnCheckedChangeListener
@@ -214,10 +256,10 @@ class MainActivity : Activity() {
         if (!value) prefs.edit().putBoolean(KEY_ENABLED, false).apply()
     }
 
+    private fun allSliders() = listOf(minS, darkS, autoS, brightS, maxS)
+
     private fun refreshLabels() {
-        minS.refresh()
-        darkS.refresh()
-        autoS.refresh()
+        for (s in allSliders()) s.refresh()
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -227,6 +269,10 @@ class MainActivity : Activity() {
         const val KEY_MIN = "min_raw"
         const val KEY_DARK = "dark_lx"
         const val KEY_AUTO = "auto_lx"
+        const val KEY_MIN_ENABLED = "min_enabled"
+        const val KEY_MAX = "max_raw"
+        const val KEY_BRIGHT = "bright_lx"
+        const val KEY_MAX_ENABLED = "max_enabled"
         const val KEY_SMOOTH = "smooth"
         const val KEY_ENABLED = "enabled"
     }
