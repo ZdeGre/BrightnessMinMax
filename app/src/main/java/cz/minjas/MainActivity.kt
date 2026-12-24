@@ -57,7 +57,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-        minS = Slider(KEY_MIN, 1, 255, 8) { "Brightness in the dark: $it / 255 (${it * 100 / 255}%)" }
+        minS = Slider(KEY_MIN, 0, 255, 8) { "Brightness in the dark: $it / 255 (${it * 100 / 255}%)" }
         darkS = Slider(KEY_DARK, 1, 50, 8) { "Dark below: $it lx" }
         autoS = Slider(KEY_AUTO, 2, 100, 15) { "Adaptive brightness above: $it lx" }
         brightS = Slider(KEY_BRIGHT, 200, 20000, 2000, step = 100) { "Maximum brightness above: $it lx" }

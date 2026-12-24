@@ -197,7 +197,7 @@ class BrightnessService : Service(), SensorEventListener {
             Settings.System.SCREEN_BRIGHTNESS_MODE,
             Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
         )
-        Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, level.coerceIn(1, 255))
+        Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, level.coerceIn(0, 255))
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -252,7 +252,7 @@ class BrightnessService : Service(), SensorEventListener {
     }
 
     private fun buildNotification(): Notification {
-        val min = prefs.getInt(MainActivity.KEY_MIN, 8).coerceIn(1, 255)
+        val min = prefs.getInt(MainActivity.KEY_MIN, 8).coerceIn(0, 255)
         val darkLx = prefs.getInt(MainActivity.KEY_DARK, 8)
         val autoLx = prefs.getInt(MainActivity.KEY_AUTO, 15).coerceAtLeast(darkLx + 1)
         val max = prefs.getInt(MainActivity.KEY_MAX, 255).coerceIn(1, 255)

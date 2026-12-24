@@ -34,13 +34,15 @@ Both the minimum and the maximum are **optional** and can be switched on or off 
 | Setting | Range | Default | Meaning |
 |---|---|---|---|
 | Use minimum brightness | on / off | on | Enables the dark zone |
-| Brightness in the dark | 1–255 | 8 | Fixed brightness used in the dark |
+| Brightness in the dark | 0–255 | 8 | Fixed brightness used in the dark |
 | Dark below | 1–50 lx | 8 | Below this, the fixed brightness is applied |
 | Adaptive brightness above | 2–100 lx | 15 | Above this, the system takes over again |
 | Use maximum brightness | on / off | off | Enables the bright zone |
 | Maximum brightness above | 200–20000 lx | 2000 | Above this, the fixed maximum brightness is applied |
 | Brightness in bright light | 1–255 | 255 | Fixed brightness used in bright light |
 | Switching speed | Fast / Medium / Slow | Medium | Averaging time constant: 1 s / 2 s / 4 s |
+
+A minimum brightness of `0` is allowed. On many devices it is the dimmest possible level, but some devices (especially with OLED screens) may turn the display almost or completely black, so test it before relying on it.
 
 The auto threshold is always kept above the dark threshold, and the maximum brightness is never lower than the minimum.
 
