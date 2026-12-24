@@ -35,7 +35,7 @@ Both the minimum and the maximum are **optional** and can be switched on or off 
 |---|---|---|---|
 | Use minimum brightness | on / off | on | Enables the dark zone |
 | Brightness in the dark | 0–255 | 8 | Fixed brightness used in the dark |
-| Dark below | 1–50 lx | 8 | Below this, the fixed brightness is applied |
+| Dark below | 0–50 lx | 8 | Below this, the fixed brightness is applied. Adjustable in 0.1 lx steps up to 1 lx, then in whole lux (0 = total darkness only, about 0.1 lx) |
 | Adaptive brightness above | 2–100 lx | 15 | Above this, the system takes over again |
 | Use maximum brightness | on / off | off | Enables the bright zone |
 | Maximum brightness above | 200–20000 lx | 2000 | Above this, the fixed maximum brightness is applied |

@@ -92,7 +92,7 @@ class BrightnessService : Service(), SensorEventListener {
         when (key) {
             MainActivity.KEY_MIN -> if (mode == Mode.DARK) applyMode()
             MainActivity.KEY_MAX -> if (mode == Mode.BRIGHT) applyMode()
-            MainActivity.KEY_DARK, MainActivity.KEY_AUTO,
+            MainActivity.KEY_DARK10, MainActivity.KEY_AUTO,
             MainActivity.KEY_BRIGHT, MainActivity.KEY_MAX_ENABLED,
             MainActivity.KEY_MIN_ENABLED -> if (haveLux) evaluate(force = false)
         }
@@ -136,11 +136,13 @@ class BrightnessService : Service(), SensorEventListener {
     }
 
     private fun evaluate(force: Boolean) {
-        val darkLx = prefs.getInt(MainActivity.KEY_DARK, 8).toFloat()
+        val darkLx = prefs.getInt(MainActivity.KEY_DARK10, 80) / 10f
         val autoLx = prefs.getInt(MainActivity.KEY_AUTO, 15).toFloat().coerceAtLeast(darkLx + 1f)
 
         // Minimum brightness is optional; when disabled the "dark" zone can never be reached.
-        val darkActive = if (prefs.getBoolean(MainActivity.KEY_MIN_ENABLED, true)) darkLx else -1f
+        // A threshold of 0 means "total darkness only": the smoothed sensor value never reaches
+        // exactly 0, so 0.1 lx is used as the effective limit in that case.
+        val darkActive = if (prefs.getBoolean(MainActivity.KEY_MIN_ENABLED, true)) darkLx.coerceAtLeast(0.1f) else -1f
 
         // Maximum brightness is optional; when disabled the "bright" zone can never be reached.
         val brightLx = if (prefs.getBoolean(MainActivity.KEY_MAX_ENABLED, false)) {
@@ -253,8 +255,9 @@ class BrightnessService : Service(), SensorEventListener {
 
     private fun buildNotification(): Notification {
         val min = prefs.getInt(MainActivity.KEY_MIN, 8).coerceIn(0, 255)
-        val darkLx = prefs.getInt(MainActivity.KEY_DARK, 8)
-        val autoLx = prefs.getInt(MainActivity.KEY_AUTO, 15).coerceAtLeast(darkLx + 1)
+        val darkLx10 = prefs.getInt(MainActivity.KEY_DARK10, 80)
+        val darkText = if (darkLx10 % 10 == 0) "${darkLx10 / 10}" else "${darkLx10 / 10}.${darkLx10 % 10}"
+        val autoLx = prefs.getInt(MainActivity.KEY_AUTO, 15).coerceAtLeast(darkLx10 / 10 + 1)
         val max = prefs.getInt(MainActivity.KEY_MAX, 255).coerceIn(1, 255)
         val minOn = prefs.getBoolean(MainActivity.KEY_MIN_ENABLED, true)
         val maxOn = prefs.getBoolean(MainActivity.KEY_MAX_ENABLED, false)
@@ -278,7 +281,7 @@ class BrightnessService : Service(), SensorEventListener {
             big = "Sensor: ${fmtLux(rawLux)} lx (average ${fmtLux(smoothLux)} lx)\n" +
                 "$modeText\n" +
                 listOfNotNull(
-                    if (minOn) "Dark below $darkLx lx, auto above $autoLx lx" else null,
+                    if (minOn) (if (darkLx10 == 0) "Dark in total darkness, auto above $autoLx lx" else "Dark below $darkText lx, auto above $autoLx lx") else null,
                     if (maxOn) "Max brightness above $brightLx lx" else null,
                     if (!minOn && !maxOn) "Only system adaptive brightness is used" else null
                 ).joinToString("\n")

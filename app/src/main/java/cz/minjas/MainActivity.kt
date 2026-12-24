@@ -31,13 +31,21 @@ class MainActivity : Activity() {
         val hi: Int,
         val def: Int,
         val step: Int = 1,
+        // Optional non-linear mapping between the bar position and the stored value.
+        val toValue: ((Int) -> Int)? = null,
+        val toPos: ((Int) -> Int)? = null,
         val title: (Int) -> String
     ) {
         val text = TextView(this@MainActivity)
-        val bar = SeekBar(this@MainActivity).apply { max = (hi - lo) / step }
+        val bar = SeekBar(this@MainActivity).apply {
+            max = if (toPos != null) toPos.invoke(hi) else (hi - lo) / step
+        }
         var value: Int
-            get() = bar.progress * step + lo
-            set(v) { bar.progress = (v.coerceIn(lo, hi) - lo) / step }
+            get() = toValue?.invoke(bar.progress) ?: (bar.progress * step + lo)
+            set(v) {
+                val c = v.coerceIn(lo, hi)
+                bar.progress = toPos?.invoke(c) ?: ((c - lo) / step)
+            }
 
         fun refresh() { text.text = title(value) }
     }
@@ -58,7 +66,12 @@ class MainActivity : Activity() {
         prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
         minS = Slider(KEY_MIN, 0, 255, 8) { "Brightness in the dark: $it / 255 (${it * 100 / 255}%)" }
-        darkS = Slider(KEY_DARK, 1, 50, 8) { "Dark below: $it lx" }
+        // Stored in tenths of a lux (0..500). Fine steps of 0.1 lx up to 1 lx, then whole lux up to 50.
+        darkS = Slider(
+            KEY_DARK10, 0, 500, 80,
+            toValue = { pos -> if (pos <= 10) pos else (pos - 9) * 10 },
+            toPos = { v -> if (v <= 10) v else v / 10 + 9 }
+        ) { if (it == 0) "Dark below: 0 lx (total darkness only)" else "Dark below: ${fmtTenths(it)} lx" }
         autoS = Slider(KEY_AUTO, 2, 100, 15) { "Adaptive brightness above: $it lx" }
         brightS = Slider(KEY_BRIGHT, 200, 20000, 2000, step = 100) { "Maximum brightness above: $it lx" }
         maxS = Slider(KEY_MAX, 1, 255, 255) { "Brightness in bright light: $it / 255 (${it * 100 / 255}%)" }
@@ -125,6 +138,11 @@ class MainActivity : Activity() {
             addView(root)
         })
 
+        // Migrate the old whole-lux setting to the new tenths-of-a-lux setting.
+        if (!prefs.contains(KEY_DARK10) && prefs.contains(KEY_DARK)) {
+            prefs.edit().putInt(KEY_DARK10, prefs.getInt(KEY_DARK, 8) * 10).apply()
+        }
+
         updating = true
         for (s in allSliders()) s.value = prefs.getInt(s.key, s.def)
         sw.isChecked = prefs.getBoolean(KEY_ENABLED, false)
@@ -138,15 +156,15 @@ class MainActivity : Activity() {
                 if (updating) return
                 updating = true
                 // The auto threshold must stay above the dark threshold.
-                if (bar === darkS.bar && darkS.value >= autoS.value) autoS.value = darkS.value + 1
-                if (bar === autoS.bar && autoS.value <= darkS.value) darkS.value = autoS.value - 1
+                if (bar === darkS.bar && darkS.value >= autoS.value * 10) autoS.value = darkS.value / 10 + 1
+                if (bar === autoS.bar && autoS.value * 10 <= darkS.value) darkS.value = (autoS.value - 1) * 10
                 // The maximum brightness must not be lower than the minimum brightness.
                 if (bar === minS.bar && minS.value > maxS.value) maxS.value = minS.value
                 if (bar === maxS.bar && maxS.value < minS.value) minS.value = maxS.value
                 updating = false
                 prefs.edit()
                     .putInt(KEY_MIN, minS.value)
-                    .putInt(KEY_DARK, darkS.value)
+                    .putInt(KEY_DARK10, darkS.value)
                     .putInt(KEY_AUTO, autoS.value)
                     .putInt(KEY_BRIGHT, brightS.value)
                     .putInt(KEY_MAX, maxS.value)
@@ -261,6 +279,9 @@ class MainActivity : Activity() {
         if (!value) prefs.edit().putBoolean(KEY_ENABLED, false).apply()
     }
 
+    /** 25 -> "2.5", 80 -> "8" */
+    private fun fmtTenths(t: Int) = if (t % 10 == 0) "${t / 10}" else "${t / 10}.${t % 10}"
+
     private fun allSliders() = listOf(minS, darkS, autoS, brightS, maxS)
 
     private fun refreshLabels() {
@@ -272,7 +293,8 @@ class MainActivity : Activity() {
     companion object {
         const val PREFS = "minjas"
         const val KEY_MIN = "min_raw"
-        const val KEY_DARK = "dark_lx"
+        const val KEY_DARK = "dark_lx" // legacy, whole lux
+        const val KEY_DARK10 = "dark_lx10" // tenths of a lux
         const val KEY_AUTO = "auto_lx"
         const val KEY_MIN_ENABLED = "min_enabled"
         const val KEY_MAX = "max_raw"
